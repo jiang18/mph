@@ -193,10 +193,16 @@
 </thead>
 <tbody>
 <tr>
-<td><code>--bfile</code><br><code>--binary_genotype_file</code></td>
+<td><code>--bfile</code></td>
 <td>FILE&nbsp;PREFIX</td>
-<td>Required</td>
+<td>Required (or <code>--pfile</code>)</td>
 <td>PLINK bed/bim/fam filename prefix</td>
+</tr>
+<tr>
+<td><code>--pfile</code></td>
+<td>FILE&nbsp;PREFIX</td>
+<td>Required (or <code>--bfile</code>)</td>
+<td>PLINK 2 pgen/pvar/psam filename prefix</td>
 </tr>
 <tr>
 <td><code>--snp_info_file</code></td>
@@ -225,7 +231,13 @@
 </tbody>
 </table>
 <h4 id="genotype-files">Genotype files</h4>
-<p>MPH uses PLINK bim/fam/bed files for genotypes. The bed/bim/fam file format is described on the <a href="https://www.cog-genomics.org/plink/1.9/formats">PLINK website</a>.</p>
+<p>MPH uses PLINK <a href="https://www.cog-genomics.org/plink/1.9/formats">bed/bim/fam</a> or PLINK 2 <a href="https://www.cog-genomics.org/plink/2.0/formats">pgen/pvar/psam</a> files for genotypes. Other formats, such as VCF and BGEN, can be converted with PLINK 2.</p>
+<p>MPH works with complete, biallelic hard calls:</p>
+<ul>
+<li>Dosages stored in PGEN files are not used.</li>
+<li>Multiallelic variants in PGEN files are excluded.</li>
+<li>Missing genotypes must be imputed before making a GRM. When converting BGEN files or importing dosages, add <code>--hard-call-threshold 0.499999</code> in PLINK 2; otherwise, uncertain genotypes are set to missing.</li>
+</ul>
 <h4 id="snp-info-file">SNP info file</h4>
 <p>The SNP info file is a CSV file with a header line. The first column must list SNP IDs. Each of the other columns corresponds to one GRM, and each row corresponds to a SNP.</p>
 <p>If a SNP does not belong to a GRM, leave the corresponding cell <strong>empty</strong>. If a SNP belongs to <strong><em>n</em></strong> GRMs, put <strong>1</strong> in each of the <strong><em>n</em></strong> cells. To partition SNP heritability by <strong>functional annotations</strong>, create a SNP info file in which each column (or GRM) represents a functional annotation category. Functional annotations may overlap; for example, if a SNP belongs to <strong>6</strong> functional annotation categories, put <strong>1</strong> in each of those <strong>6</strong> cells.</p>
@@ -302,7 +314,7 @@
 <p>Important notes:</p>
 <ul>
 <li>The <code>--snp_genotype_coding</code> option requires exactly 3 tokens. Ensure that the first, second, and third token match A<sub>1</sub>A<sub>1</sub>, A<sub>1</sub>A<sub>2</sub>, and A<sub>2</sub>A<sub>2</sub>, respectively.</li>
-<li>A<sub>1</sub> and A<sub>2</sub> refer to the alleles in columns 5 and 6 of the <a href="https://www.cog-genomics.org/plink/1.9/formats#bim">PLINK .bim file</a>, respectively.</li>
+<li>A<sub>1</sub> and A<sub>2</sub> refer to the alleles in columns 5 and 6 of the <a href="https://www.cog-genomics.org/plink/1.9/formats#bim">PLINK .bim file</a>, respectively. For PGEN files, A<sub>1</sub> and A<sub>2</sub> are the ALT and REF alleles, respectively.</li>
 <li>To provide users with complete control over GRM computation, custom genotype codes are used as provided, without any centering applied.</li>
 <li>The <code>--snp_weight_name</code> option remains available for weighting genotype codes.</li>
 </ul>
