@@ -20,15 +20,21 @@ SRC_DIR := ./src
 SRCS := $(wildcard $(SRC_DIR)/*.cpp)
 HDRS := $(wildcard $(SRC_DIR)/*.h)
 
-OBJS = $(SRCS:%.cpp=%.o)
+# pgenlib from PLINK 2.0 (https://github.com/chrchang/plink-ng) for reading BED/PGEN files
+PGEN_SRCS := $(wildcard $(SRC_DIR)/pgenlib/*.cc)
+
+OBJS = $(SRCS:%.cpp=%.o) $(PGEN_SRCS:%.cc=%.o)
 
 all : $(EFILE) 
 
 %.o : %.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
 
+%.o : %.cc
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 $(EFILE) : $(OBJS)
-	$(CXX) $(CXXFLAGS) -o $(EFILE) $(OBJS)
+	$(CXX) $(CXXFLAGS) -o $(EFILE) $(OBJS) $(LIBS)
 
 .PHONY: clean
 clean: 
