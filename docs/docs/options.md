@@ -16,9 +16,11 @@
 #### Genotype files
 MPH uses PLINK [bed/bim/fam](https://www.cog-genomics.org/plink/1.9/formats) or PLINK 2 [pgen/pvar/psam](https://www.cog-genomics.org/plink/2.0/formats) files for genotypes. Other formats, such as VCF and BGEN, can be converted with PLINK 2.
 
-- Only hard calls are used; dosages are ignored.
+MPH works with complete, biallelic hard calls:
+
+- Dosages stored in PGEN files are not used.
 - Multiallelic variants in PGEN files are excluded.
-- Missing genotypes must be imputed before making a GRM.
+- Missing genotypes must be imputed before making a GRM. When converting BGEN files or importing dosages, add `--hard-call-threshold 0.499999` in PLINK 2; otherwise, uncertain genotypes are set to missing.
 
 #### SNP info file
 The SNP info file is a CSV file with a header line. The first column must list SNP IDs. Each of the other columns corresponds to one GRM, and each row corresponds to a SNP.
