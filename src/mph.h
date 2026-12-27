@@ -56,22 +56,27 @@ void get_marker_weight(
 std::map<std::string, Vector3d> get_geno_coding(std::string marker_info_file, std::vector<std::string>& coding_names);
 void get_subject_set(
 	const std::string subject_set_file,
-	const std::string plink_fam_file,
+	const std::string sample_file,
 	std::vector<bool>& bindi,
 	std::vector<std::string>& indi_keep );
 void get_marker_set_by_weight(
 	const std::map<std::string, float >& marker2weight, 
-	const std::string plink_bim_file,
+	const std::string variant_file,
 	std::vector<bool>& bmarker,
 	std::vector<double>& gvec );
 void get_marker_set_by_codes(
 	const std::map<std::string, float >& marker2weight,
 	const std::map<std::string, Vector3d >& marker2codes,
-	const std::string plink_bim_file,
+	const std::string variant_file,
 	std::vector<bool>& bmarker,
 	std::vector<double>& gvec,
 	std::vector<Vector3d>& code_vec );
 void calc_hwep_geno012(const Ref<MatrixXc>& geno, const int midp, Ref<VectorXd> hwep);
+struct MissingCount {
+	long long calls = 0;
+	int variants = 0;
+};
+void count_missing(const Ref<MatrixXc>& geno, MissingCount& missing);
 
 // GRM
 void calc_grm_by_subset(const char grm_type, const float min_maf, const float min_hwep, 

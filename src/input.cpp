@@ -1,6 +1,7 @@
 #include <set>
 #include "mph.h"
 #include "snphwe.h"
+#include "geno_reader.h"
 
 const float default_marker_effvar_weight = 1.0;
 const float default_error_variance_weight = 1.0;
@@ -16,6 +17,91 @@ void calc_hwep_geno012(const Ref<MatrixXc>& geno, const int midp, Ref<VectorXd> 
 
 		hwep(i) = SNPHWE2(n1, n0, n2, midp);
 	}
+}
+
+void count_missing(const Ref<MatrixXc>& geno, MissingCount& missing)
+{
+	long long calls = 0;
+	int variants = 0;
+	#pragma omp parallel for reduction(+:calls,variants)
+	for(int i=0; i<geno.cols(); ++i) {
+		int n = (geno.col(i).array() == GENO_MISSING).count();
+		calls += n;
+		variants += (n > 0);
+	}
+	missing.calls += calls;
+	missing.variants += variants;
+}
+
+/*
+Read IDs from PLINK .fam/.bim files (no header; ID in column 2) or .psam/.pvar files (header line with a column named IID/ID).
+As in PLINK 2, a .psam/.pvar file without a header line is treated as a .fam/.bim file.
+*/
+class PlinkIdReader {
+public:
+	PlinkIdReader(const std::string& filename, const std::string& id_name) : file(filename), id_col(1), alt_col(-1), pending(false)
+	{
+		ifs.open(file);
+		if(!ifs.is_open()) {
+			std::cout<<"Error: cannot open "<<file<<std::endl;
+			exit(1);
+		}
+		const std::string ext = file.substr(file.rfind('.'));
+		if(ext != ".psam" && ext != ".pvar") return;
+		while(std::getline(ifs, line)) {
+			if(line.compare(0, 2, "##") == 0) continue;
+			if(line.empty() || line[0] != '#') {
+				pending = true;
+				return;
+			}
+			std::stringstream ss(line.substr(1));
+			std::string token;
+			id_col = -1;
+			for(int i=0; ss >> token; ++i) {
+				if(token == id_name) id_col = i;
+				else if(token == "ALT") alt_col = i;
+			}
+			if(id_col < 0) throw("\nError: column " + id_name + " not found in the header of [" + file + "].\n");
+			return;
+		}
+	}
+	// Get the ID in the next line. multiallelic is true if the ALT column lists more than one allele.
+	bool next(std::string& id, bool& multiallelic)
+	{
+		while(pending || std::getline(ifs, line)) {
+			pending = false;
+			size_t pos = 0;
+			const int last_col = std::max(id_col, alt_col);
+			bool found = false;
+			multiallelic = false;
+			for(int i=0; i<=last_col; ++i) {
+				const size_t start = line.find_first_not_of(" \t\r", pos);
+				if(start == std::string::npos) {
+					if(i == 0) break; // blank line
+					throw("\nError: too few columns in [" + file + "]: " + line + "\n");
+				}
+				pos = std::min(line.find_first_of(" \t\r", start), line.size());
+				if(i == id_col) {
+					id.assign(line, start, pos-start);
+					found = true;
+				}
+				if(i == alt_col) multiallelic = line.find(',', start) < pos;
+			}
+			if(found) return true;
+		}
+		return false;
+	}
+private:
+	std::string file;
+	std::ifstream ifs;
+	std::string line;
+	int id_col, alt_col;
+	bool pending;
+};
+
+static void report_multiallelic(const int num, const std::string& variant_file)
+{
+	if(num > 0) std::cout<<"Warning: "<<num<<" multiallelic variants in ["<<variant_file<<"] are excluded.\n";
 }
 
 // Remember to take advantage of Return Value Optimization in the main function.
@@ -206,7 +292,7 @@ std::map<std::string, Vector3d> get_geno_coding(std::string marker_info_file, st
 
 void get_subject_set(
 	const std::string subject_set_file,
-	const std::string plink_fam_file,
+	const std::string sample_file,
 	std::vector<bool>& bindi,
 	std::vector<std::string>& indi_keep )
 {
@@ -232,67 +318,48 @@ void get_subject_set(
 		ifs.close();
 	}
 	
-	ifs.open(plink_fam_file);
-	if(!ifs.is_open()) {
-		std::cout<<"Error: cannot open "<<plink_fam_file<<std::endl;
-		exit(1);
-	}
-	std::stringstream ss;
+	PlinkIdReader reader(sample_file, "IID");
 	std::string iid;
-	while( std::getline(ifs, line) ){
-	// line content in plink fam: FID IID IID-father IID-mother Sex Phenotype
-		if(line[line.size()-1] == '\r') line.erase(line.size()-1);
-		if(line.size() < 1) continue;
-		ss.str(line);
-		ss >> iid >> iid;
-		
+	bool multiallelic;
+	while(reader.next(iid, multiallelic)) {
 		if(keep.empty() || (keep.find(iid) != keep.end())) {
 			bindi.push_back(true);
 			indi_keep.push_back(iid);
 		} else bindi.push_back(false);
 	}
-	ifs.clear();
-	ifs.close();
 }
 
 void get_marker_set_by_weight(
 	const std::map<std::string, float >& marker2weight, 
-	const std::string plink_bim_file,
+	const std::string variant_file,
 	std::vector<bool>& bmarker,
 	std::vector<double>& gvec )
 {
 	bmarker.clear();
 	gvec.clear();
 	
-	std::ifstream ifs;
-	ifs.open(plink_bim_file);
-	if(!ifs.is_open()) {
-		std::cout<<"Error: cannot open "<<plink_bim_file<<std::endl;
-		exit(1);
-	}
-	std::string line;
-	std::stringstream ss;
+	PlinkIdReader reader(variant_file, "ID");
 	std::string snp;
-	while( std::getline(ifs, line) ){
-	// line content in plink bim: Chr SNP CM BP A1 A2
-		if(line[line.size()-1] == '\r') line.erase(line.size()-1);
-		if(line.size() < 1) continue;
-		ss.str(line);
-		ss >> snp >> snp;
-		
+	bool multiallelic;
+	int multiallelic_num = 0;
+	while(reader.next(snp, multiallelic)) {
 		if(marker2weight.find(snp) != marker2weight.end()) {
+			if(multiallelic) {
+				bmarker.push_back(false);
+				++ multiallelic_num;
+				continue;
+			}
 			bmarker.push_back(true);
 			gvec.push_back(marker2weight.at(snp));
 		} else bmarker.push_back(false);
 	}
-	ifs.clear();
-	ifs.close();
+	report_multiallelic(multiallelic_num, variant_file);
 }
 
 void get_marker_set_by_codes(
 	const std::map<std::string, float >& marker2weight,
 	const std::map<std::string, Vector3d >& marker2codes,
-	const std::string plink_bim_file,
+	const std::string variant_file,
 	std::vector<bool>& bmarker,
 	std::vector<double>& gvec,
 	std::vector<Vector3d>& code_vec )
@@ -300,28 +367,21 @@ void get_marker_set_by_codes(
 	bmarker.clear();
 	gvec.clear();
 	
-	std::ifstream ifs;
-	ifs.open(plink_bim_file);
-	if(!ifs.is_open()) {
-		std::cout<<"Error: cannot open "<<plink_bim_file<<std::endl;
-		exit(1);
-	}
-	std::string line;
-	std::stringstream ss;
+	PlinkIdReader reader(variant_file, "ID");
 	std::string snp;
-	while( std::getline(ifs, line) ){
-	// line content in plink bim: Chr SNP CM BP A1 A2
-		if(line[line.size()-1] == '\r') line.erase(line.size()-1);
-		if(line.size() < 1) continue;
-		ss.str(line);
-		ss >> snp >> snp;
-		
+	bool multiallelic;
+	int multiallelic_num = 0;
+	while(reader.next(snp, multiallelic)) {
 		if(marker2weight.find(snp) != marker2weight.end() && marker2codes.find(snp) != marker2codes.end()) {
+			if(multiallelic) {
+				bmarker.push_back(false);
+				++ multiallelic_num;
+				continue;
+			}
 			bmarker.push_back(true);
 			gvec.push_back(marker2weight.at(snp));
 			code_vec.push_back(marker2codes.at(snp));
 		} else bmarker.push_back(false);
 	}
-	ifs.clear();
-	ifs.close();
+	report_multiallelic(multiallelic_num, variant_file);
 }

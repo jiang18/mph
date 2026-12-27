@@ -1,74 +1,75 @@
 #include "mph.h"
+#include "geno_reader.h"
 #include <fcntl.h>
 #include <unistd.h>
+
+/*
+Standardize or code genotypes for a subset of variants. 
+type: 'A' for additive, 'D' for dominance, and 'C' for custom coding (code_sm). 
+Allele frequencies are computed from non-missing genotypes. 
+A missing genotype takes the mean value of non-missing genotypes.
+*/
+static void code_genotypes(const char type, const float min_maf, const float min_hwep, 
+	Ref<MatrixXd> SS, const Ref<MatrixXc>& kmat, const Ref<VectorXd>& hwep, Ref<VectorXd> swt, const Ref<const Matrix3Xd>& code_sm)
+{
+	const int n = kmat.rows();
+	#pragma omp parallel for
+	for(int s=0; s<kmat.cols(); ++s) {
+		const signed char* geno = kmat.col(s).data();
+		int n1 = 0, n2 = 0, nmis = 0;
+		for(int l=0; l<n; ++l) {
+			n1 += (geno[l] == 1);
+			n2 += (geno[l] == 2);
+			nmis += (geno[l] == GENO_MISSING);
+		}
+		const int nobs = n - nmis;
+		const double pfreq = nobs>0 ? (n1 + 2.0*n2)/nobs/2. : 0;
+		if(hwep(s)<min_hwep || (float)pfreq>=1-min_maf || (float)pfreq<=min_maf || swt(s)<=0) {
+			swt(s) = 0;
+			SS.col(s).setZero();
+			continue;
+		}
+		
+		double value[4];
+		if(type == 'A') {
+			const double scale = std::sqrt(swt(s)/(2*pfreq*(1-pfreq)));
+			for(int k=0; k<3; ++k) value[k] = (k - 2*pfreq) * scale;
+			value[GENO_MISSING] = 0;
+		} else {
+			if(type == 'D') {
+				value[0] = pfreq/(pfreq - 1.0);
+				value[1] = 1.0;
+				value[2] = (pfreq - 1.0)/pfreq;
+			} else {
+				for(int k=0; k<3; ++k) value[k] = code_sm(k,s);
+			}
+			if(swt(s)>1.000001 || swt(s)<0.999999) {
+				for(int k=0; k<3; ++k) value[k] *= std::sqrt(swt(s));
+			}
+			value[GENO_MISSING] = ((nobs-n1-n2)*value[0] + n1*value[1] + n2*value[2])/nobs;
+		}
+		double* out = SS.col(s).data();
+		for(int l=0; l<n; ++l) out[l] = value[geno[l]];
+	}
+}
 
 void calc_grm_by_subset(const char grm_type, const float min_maf, const float min_hwep, 
 	Ref<MatrixXd> SS, const Ref<MatrixXc>& kmat, const Ref<VectorXd>& hwep, Ref<VectorXd> swt, 
 	Ref<MatrixXd> grm, double &sumwt, int &post_qc_marker_num)
 {
-	if(grm_type == 'A') {
-		#pragma omp parallel for
-		for(int s=0; s<kmat.cols(); ++s) {
-			SS.col(s) = kmat.col(s).cast<double>();
-			double pfreq = SS.col(s).mean()/2.;
-			if(hwep(s)<min_hwep || (float)pfreq>=1-min_maf || (float)pfreq<=min_maf || swt(s)<=0) {
-				swt(s) = 0;
-				SS.col(s).setZero();
-			} else {
-				SS.col(s).array() -= 2*pfreq;
-				SS.col(s) *= std::sqrt(swt(s)/(2*pfreq*(1-pfreq)));
-			}
-		}
-		// std::cout<<"GRM += ZWZ', where Z=subset(standardized genotypes)."<<std::endl;
-		grm.selfadjointView<Lower>().rankUpdate(SS);
-		post_qc_marker_num += (swt.array()!=0).count();
-		sumwt += swt.sum();
-	} else if(grm_type == 'D') {
-		#pragma omp parallel for
-		for(int s=0; s<kmat.cols(); ++s) {
-			double pfreq = kmat.col(s).cast<double>().mean()/2.;
-			double npq_quot = pfreq/(pfreq - 1.0);
-			double nqp_quot = (pfreq - 1.0)/pfreq;
-			
-			if(hwep(s)<min_hwep || (float)pfreq>=1-min_maf || (float)pfreq<=min_maf || swt(s)<=0) {
-				swt(s) = 0;
-				SS.col(s).setZero();
-			} else {
-				for(int l=0; l<kmat.rows(); ++l) {
-					if(kmat(l,s) == 0) SS(l,s) = npq_quot;
-					else if(kmat(l,s) == 1) SS(l,s) = 1.0;
-					else SS(l,s) = nqp_quot;
-				}
-				if(swt(s)>1.000001 || swt(s)<0.999999) SS.col(s) *= std::sqrt(swt(s));
-			}
-		}
-		// std::cout<<"GRM += ZWZ', where Z=subset(standardized genotypes for dominance deviation)."<<std::endl;
-		grm.selfadjointView<Lower>().rankUpdate(SS);
-		post_qc_marker_num += (swt.array()!=0).count();
-		sumwt += swt.sum();
-	}
+	code_genotypes(grm_type, min_maf, min_hwep, SS, kmat, hwep, swt, Matrix3Xd());
+	// GRM += ZWZ', where Z=subset(standardized genotypes).
+	grm.selfadjointView<Lower>().rankUpdate(SS);
+	post_qc_marker_num += (swt.array()!=0).count();
+	sumwt += swt.sum();
 }
 
 void calc_custom_grm_by_subset(const float min_maf, const float min_hwep, 
 	Ref<MatrixXd> SS, const Ref<MatrixXc>& kmat, const Ref<VectorXd>& hwep, Ref<VectorXd> swt, const Ref<Matrix3Xd>& code_sm, 
 	Ref<MatrixXd> grm, double &sumwt, int &post_qc_marker_num)
 {
-	#pragma omp parallel for
-	for(int s=0; s<kmat.cols(); ++s) {
-		double pfreq = kmat.col(s).cast<double>().mean()/2.;
-		if(hwep(s)<min_hwep || (float)pfreq>=1-min_maf || (float)pfreq<=min_maf || swt(s)<=0) {
-			swt(s) = 0;
-			SS.col(s).setZero();
-		} else {
-			for(int l=0; l<kmat.rows(); ++l) {
-				if(kmat(l,s) == 0) SS(l,s) = code_sm(0,s);
-				else if(kmat(l,s) == 1) SS(l,s) = code_sm(1,s);
-				else SS(l,s) = code_sm(2,s);
-			}
-			if(swt(s)>1.000001 || swt(s)<0.999999) SS.col(s) *= std::sqrt(swt(s));
-		}
-	}
-	// std::cout<<"GRM += ZWZ', where Z=subset(custom genotype codes)."<<std::endl;
+	code_genotypes('C', min_maf, min_hwep, SS, kmat, hwep, swt, code_sm);
+	// GRM += ZWZ', where Z=subset(custom genotype codes).
 	grm.selfadjointView<Lower>().rankUpdate(SS);
 	post_qc_marker_num += (swt.array()!=0).count();
 	sumwt += swt.sum();
