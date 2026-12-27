@@ -15,6 +15,8 @@ Jiang J. MPH: fast REML for large-scale genome partitioning of quantitative gene
 ## License 
 **MPH** is distributed under the [GPL-3.0 license](https://github.com/jiang18/mph/blob/main/LICENSE).
 
+MPH includes pgenlib from [PLINK 2.0](https://github.com/chrchang/plink-ng) (Shaun Purcell and Christopher Chang) for reading BED and PGEN files. pgenlib is distributed under the [LGPL-3.0-or-later license](https://github.com/jiang18/mph/blob/main/src/pgenlib/LICENSE).
+
 ## Author and contact
 [Jicai Jiang](https://cals.ncsu.edu/animal-science/people/jicai-jiang)
 

@@ -6,14 +6,19 @@
 ### Input
 | Option | Argument | Type | Description |
 |-------|-------|-------|--------------|
-| `--bfile`<br>`--binary_genotype_file` | FILE&nbsp;PREFIX | Required | PLINK bed/bim/fam filename prefix |
+| `--bfile` | FILE&nbsp;PREFIX | Required (or `--pfile`) | PLINK bed/bim/fam filename prefix |
+| `--pfile` | FILE&nbsp;PREFIX | Required (or `--bfile`) | PLINK 2 pgen/pvar/psam filename prefix |
 | `--snp_info_file` | FILE | Required | SNP info file in CSV format |
 | `--snp_weight_name` |  STRING | Optional | Specify a column name in the SNP info file for weighting SNPs in a GRM. If not set, all variants in the SNP info file will be used with a default weight of 1. |
 | `--min_maf` | FLOAT | Optional | Filter out all variants with minor allele frequency (MAF) less than or equal to the provided threshold [default=0] |
 | `--min_hwe_pval` | FLOAT | Optional | Filter out all variants which have Hardy-Weinberg equilibrium exact test p-value below the provided threshold [default=0] |
 
 #### Genotype files
-MPH uses PLINK bim/fam/bed files for genotypes. The bed/bim/fam file format is described on the [PLINK website](https://www.cog-genomics.org/plink/1.9/formats).
+MPH uses PLINK [bed/bim/fam](https://www.cog-genomics.org/plink/1.9/formats) or PLINK 2 [pgen/pvar/psam](https://www.cog-genomics.org/plink/2.0/formats) files for genotypes. Other formats, such as VCF and BGEN, can be converted with PLINK 2.
+
+- Only hard calls are used; dosages are ignored.
+- Multiallelic variants in PGEN files are excluded.
+- Missing genotypes must be imputed before making a GRM.
 
 #### SNP info file
 The SNP info file is a CSV file with a header line. The first column must list SNP IDs. Each of the other columns corresponds to one GRM, and each row corresponds to a SNP.
@@ -58,7 +63,7 @@ To use custom genotype coding:
 Important notes:
 
 - The `--snp_genotype_coding` option requires exactly 3 tokens. Ensure that the first, second, and third token match A<sub>1</sub>A<sub>1</sub>, A<sub>1</sub>A<sub>2</sub>, and A<sub>2</sub>A<sub>2</sub>, respectively.
-- A<sub>1</sub> and A<sub>2</sub> refer to the alleles in columns 5 and 6 of the [PLINK .bim file](https://www.cog-genomics.org/plink/1.9/formats#bim), respectively.
+- A<sub>1</sub> and A<sub>2</sub> refer to the alleles in columns 5 and 6 of the [PLINK .bim file](https://www.cog-genomics.org/plink/1.9/formats#bim), respectively. For PGEN files, A<sub>1</sub> and A<sub>2</sub> are the ALT and REF alleles, respectively.
 - To provide users with complete control over GRM computation, custom genotype codes are used as provided, without any centering applied.
 - The `--snp_weight_name` option remains available for weighting genotype codes.
 

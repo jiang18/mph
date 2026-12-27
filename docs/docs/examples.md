@@ -34,7 +34,7 @@ Partitioning heritability by chromosomes for the [QTL-MAS 2012](#qtl-mas-2012) d
 mkdir chromosomes
 for chr in {1..5}
 do
-    mph --make_grm --binary_genotype geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --snp_weight $chr --num_threads 10 --out ./chromosomes/$chr
+    mph --make_grm --bfile geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --snp_weight $chr --num_threads 10 --out ./chromosomes/$chr
 done
 
 # Running REML
@@ -63,7 +63,7 @@ mkdir grms
 for ((i = 1; i < ${#elements[@]}; i++)); do
     awk -F ',' -v colname="${elements[i]}" 'NR == 1 { for (j = 1; j <= NF; j++) if ($j == colname) col = j } NR > 1 && $col == 1 { print $1 }' $snpinfo >  "${elements[i]}.extract.txt"
     plink --bfile geno --chr-set 30 --extract "${elements[i]}.extract.txt" --threads 14 --make-bed --out ${elements[i]}
-    mph --make_grm --binary_geno ${elements[i]} --snp_info $snpinfo --snp_weight ${elements[i]} --num_threads 14 --out ./grms/${elements[i]}
+    mph --make_grm --bfile ${elements[i]} --snp_info $snpinfo --snp_weight ${elements[i]} --num_threads 14 --out ./grms/${elements[i]}
     rm ${elements[i]}.*
 done
 
@@ -148,9 +148,9 @@ Decomposing genetic variance into additive, dominance, and epistatic components 
 # Input: geno and chr.snp_info.csv
 mkdir nonadditive
 
-mph --make_grm --binary_genotype geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --num_threads 10 --out ./nonadditive/genome
+mph --make_grm --bfile geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --num_threads 10 --out ./nonadditive/genome
 
-mph --make_grm --binary_genotype geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --num_threads 10 --out ./nonadditive/genome --dom
+mph --make_grm --bfile geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --num_threads 10 --out ./nonadditive/genome --dom
 
 # Making three first-order interaction GRMs
 # Input: AD.grms.txt listing the GRMs that have been made
@@ -169,7 +169,7 @@ Estimating genetic and environmental correlations for the [QTL-MAS 2012](#qtl-ma
 ```shell
 mkdir multi-trait
 
-mph --make_grm --binary_genotype geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --num_threads 10 --out ./multi-trait/genome
+mph --make_grm --bfile geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --num_threads 10 --out ./multi-trait/genome
 
 mph --reml --save_mem --grm_list A.grm.txt --phenotype phen.csv --trait milk,fat,fat_percent --covariate_file covar.csv --covariate_names all --num_threads 10 --out ./multi-trait/genome
 ```
@@ -181,7 +181,7 @@ mph --reml --save_mem --grm_list A.grm.txt --phenotype phen.csv --trait milk,fat
 mkdir chromosomes
 for chr in {1..5}
 do
-    mph --make_grm --binary_genotype geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --snp_weight $chr --num_threads 10 --out ./chromosomes/$chr
+    mph --make_grm --bfile geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --snp_weight $chr --num_threads 10 --out ./chromosomes/$chr
 done
 
 # The directory may have been created.
@@ -201,7 +201,7 @@ Estimating the proportion of phenotypic variance contributed by genotype–covar
 # The R scripts are documented at https://jiang18.github.io/mph/scripts/.
 mkdir GCI
 
-mph --make_grm --binary_genotype geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --num_threads 10 --out ./GCI/genome
+mph --make_grm --bfile geno --min_maf 0 --min_hwe_pval 1e-8 --snp_info chr.snp_info.csv --num_threads 10 --out ./GCI/genome
 
 Rscript --no-save make_gci_grm.R ./GCI/genome covar.csv ./GCI/genome
 
