@@ -4,7 +4,7 @@ The `mph` source code is hosted on [Github](https://github.com/jiang18/mph).
 ## Installation
 ### Binary executables
 - Binary executables are available in the [Releases](https://github.com/jiang18/mph/releases/latest).
-- `mph` is statically compiled with the Intel oneAPI DPC++/C++ Compiler and MKL 2026.3 and Eigen 3.4.0.
+- `mph` is statically compiled with Intel oneAPI DPC++/C++ Compiler 2026.3, oneMKL 2026.3, and Eigen 3.4.0.
 - `mph` should be executable. Type `chmod +x mph` on the command line if needed.
 
 ### Compilation of `mph`
