@@ -221,12 +221,8 @@ IFS=',' read -ra elements &lt; $snpinfo
 mkdir grms
 
 # Iterate over the list of annotation categories.
-# Use PLINK to extract SNPs in each category for faster I/O.
 for ((i = 1; i &lt; ${#elements[@]}; i++)); do
-    awk -F ',' -v colname=&quot;${elements[i]}&quot; 'NR == 1 { for (j = 1; j &lt;= NF; j++) if ($j == colname) col = j } NR &gt; 1 &amp;&amp; $col == 1 { print $1 }' $snpinfo &gt;  &quot;${elements[i]}.extract.txt&quot;
-    plink --bfile geno --chr-set 30 --extract &quot;${elements[i]}.extract.txt&quot; --threads 14 --make-bed --out ${elements[i]}
-    mph --make_grm --bfile ${elements[i]} --snp_info $snpinfo --snp_weight ${elements[i]} --num_threads 14 --out ./grms/${elements[i]}
-    rm ${elements[i]}.*
+    mph --make_grm --bfile geno --snp_info $snpinfo --snp_weight ${elements[i]} --num_threads 14 --out ./grms/${elements[i]}
 done
 
 # 3. Create a GRM list and run REML.
