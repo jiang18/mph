@@ -3,6 +3,7 @@
 ## Dec 27, 2026 (v0.56.0)
 - Added support for PLINK 2 PGEN files in --make_grm (--pfile). Only hard calls are used.
 - Improved the speed of genotype reading in --make_grm.
+- Improved the speed of REML/MINQUE by parallelizing matrix operations.
 - Changed the handling of missing genotypes in --make_grm. Results are unchanged for fully imputed data.
 
 ## Dec 09, 2025 (v0.55.1) 
