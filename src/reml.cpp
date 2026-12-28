@@ -2,6 +2,102 @@
 #include <random>
 #include <sys/stat.h>
 
+// Set all elements to zero.
+static void set_zero(MatrixXf& mat)
+{
+	#pragma omp parallel for
+	for(int j=0; j<mat.cols(); ++j) mat.col(j).setZero();
+}
+
+/*
+Fill one triangle of a square matrix from the other, tile by tile for cache efficiency:
+  to_lower: strictly lower += transpose of strictly upper
+  otherwise: strictly upper = transpose of strictly lower
+Each tile is written by one thread, and the source triangle is only read.
+*/
+static void mirror_triangle(Ref<MatrixXf> mat, const bool to_lower)
+{
+	const int n = mat.rows();
+	const int tile = 128;
+	#pragma omp parallel for schedule(dynamic)
+	for(int j0=0; j0<n; j0+=tile) {
+		const int nj = std::min(tile, n-j0);
+		for(int j=j0; j<j0+nj; ++j) {
+			for(int i=j+1; i<j0+nj; ++i) {
+				if(to_lower) mat(i,j) += mat(j,i);
+				else mat(j,i) = mat(i,j);
+			}
+		}
+		for(int i0=j0+tile; i0<n; i0+=tile) {
+			const int ni = std::min(tile, n-i0);
+			if(to_lower) mat.block(i0,j0,ni,nj).noalias() += mat.block(j0,i0,nj,ni).transpose();
+			else mat.block(j0,i0,nj,ni).noalias() = mat.block(i0,j0,ni,nj).transpose();
+		}
+	}
+}
+
+/*
+In-place Cholesky decomposition using the lower triangle, H = LL'.
+This does the same as Eigen's LLT<Ref<MatrixXf> > but avoids two single-threaded steps in LLT::compute():
+copying H onto itself and computing the L1 norm of H, which is only needed for rcond().
+*/
+class InPlaceCholesky {
+public:
+	InPlaceCholesky(MatrixXf& H, const bool need_rcond) : mat(H), with_norm(need_rcond), l1norm(0), status(Success) { compute(); }
+	void compute()
+	{
+		if(with_norm) compute_l1norm();
+		const int info = LAPACKE_spotrf(LAPACK_COL_MAJOR, 'L', mat.rows(), mat.data(), mat.outerStride());
+		status = (info == 0) ? Success : NumericalIssue;
+	}
+	ComputationInfo info() const { return status; }
+	// inverse(H) * rhs
+	template <typename Rhs> typename Rhs::PlainObject solve(const MatrixBase<Rhs>& rhs) const
+	{
+		typename Rhs::PlainObject x = rhs;
+		mat.triangularView<Lower>().solveInPlace(x);
+		mat.adjoint().triangularView<Upper>().solveInPlace(x);
+		return x;
+	}
+	// inverse(L') * rhs
+	MatrixXf solve_upper(const MatrixXf& rhs) const
+	{
+		MatrixXf x = rhs;
+		mat.adjoint().triangularView<Upper>().solveInPlace(x);
+		return x;
+	}
+	double log_diagonal_sum() const { return mat.diagonal().array().cast<double>().log().sum(); }
+	float rcond() const
+	{
+		float value = 0;
+		LAPACKE_spocon(LAPACK_COL_MAJOR, 'L', mat.rows(), mat.data(), mat.outerStride(), l1norm, &value);
+		return value;
+	}
+private:
+	// L1 norm of the symmetric matrix stored in the lower triangle
+	void compute_l1norm()
+	{
+		const int n = mat.rows();
+		VectorXd col_sum = VectorXd::Zero(n);
+		#pragma omp parallel
+		{
+			VectorXd local = VectorXd::Zero(n);
+			#pragma omp for schedule(dynamic,64)
+			for(int j=0; j<n; ++j) {
+				local(j) += mat.col(j).tail(n-j).cwiseAbs().cast<double>().sum();
+				local.tail(n-j-1) += mat.col(j).tail(n-j-1).cwiseAbs().cast<double>();
+			}
+			#pragma omp critical
+			col_sum += local;
+		}
+		l1norm = col_sum.maxCoeff();
+	}
+	MatrixXf& mat;
+	const bool with_norm;
+	float l1norm;
+	ComputationInfo status;
+};
+
 void run_reml_minque(
 	const std::vector<std::map<std::string, std::pair<float, float>>>& indi2pheno_weight,
 	const std::map<std::string, VectorXf>& indi2covar,
@@ -325,7 +421,7 @@ void run_reml_minque(
 	std::cout<<"\nStarted REML/MINQUE iteration 1"<<std::endl;
 	std::cout<<"Updating H = sum(relationship-matrix * varcomp)."<<std::endl;
 	grm.resize(keep_num*num_traits, keep_num*num_traits);
-	grm.setZero();
+	set_zero(grm);
 	MatrixXf igg;
 	if(!save_mem) {
 		for(i=0; i<vc_name.size(); ++i) {
@@ -349,12 +445,11 @@ void run_reml_minque(
 				}
 			}
 		}
-		#pragma omp parallel for
 		for(int l=0; l<per_vc; ++l) {
 			int g = param_index(l,0);
 			int k = param_index(l,1);
-			grm.block(g*keep_num,k*keep_num,keep_num,keep_num).triangularView<StrictlyLower>() += grm.block(g*keep_num,k*keep_num,keep_num,keep_num).transpose();
-			if(g != k) grm.block(g*keep_num,k*keep_num,keep_num,keep_num).triangularView<StrictlyUpper>() = grm.block(g*keep_num,k*keep_num,keep_num,keep_num).transpose();
+			mirror_triangle(grm.block(g*keep_num,k*keep_num,keep_num,keep_num), true);
+			if(g != k) mirror_triangle(grm.block(g*keep_num,k*keep_num,keep_num,keep_num), false);
 
 			grm.block(g*keep_num,k*keep_num,keep_num,keep_num).diagonal() = param(l*n_vcs+(n_vcs-1))*rmat.col(l) + dd * param.segment(l*n_vcs, n_vcs-1);
 		}
@@ -381,7 +476,7 @@ void run_reml_minque(
 		}
 	}
 	std::cout<<"Trying Cholesky(H)."<<std::endl;
-	LLT<Ref<MatrixXf> > llt(grm);
+	InPlaceCholesky llt(grm, verbose);
 	if(llt.info() == NumericalIssue) {
 		throw("\nH is not positive definite. Change initial VCs to rerun.");
 	}
@@ -392,7 +487,7 @@ void run_reml_minque(
 	lltXtHinvX.compute(XtHinvX);
 	std::cout<<"Constructed matrices for projecting out fixed effects."<<std::endl;
 	PYstar.col(0) = llt.solve(yvec);
-	PYstar.rightCols(n_rand_vec) = llt.matrixU().solve(Vrand);
+	PYstar.rightCols(n_rand_vec) = llt.solve_upper(Vrand);
 	project_xmat(HinvX,lltXtHinvX,xmat,PYstar);
 	std::vector<MatrixXf> mvGPY(num_traits);
 	for(int l=0; l<n_params; ++l) {
@@ -502,7 +597,7 @@ void run_reml_minque(
 			std::cout<<grad<<std::endl;
 		}
 		// must use double for computing determinant
-		float logLL = 0.5*null_ldet_r - llt.matrixLLT().diagonal().array().cast<double>().log().sum() + 0.5*(null_ldet_xrx - lltXtHinvX.vectorD().array().cast<double>().log().sum()) + 0.5*(null_ypy - PYstar.col(0).cast<double>().dot(yvec.cast<double>()));
+		float logLL = 0.5*null_ldet_r - llt.log_diagonal_sum() + 0.5*(null_ldet_xrx - lltXtHinvX.vectorD().array().cast<double>().log().sum()) + 0.5*(null_ypy - PYstar.col(0).cast<double>().dot(yvec.cast<double>()));
 		std::cout<<"Actual logLL = "<<logLL<<std::endl;
 		
 	trm_step:
@@ -553,7 +648,7 @@ void run_reml_minque(
 		}
 		
 		std::cout<<"Updating H = sum(relationship-matrix * varcomp)."<<std::endl;
-		grm.setZero();
+		set_zero(grm);
 		if(!save_mem) {
 			for(i=0; i<vc_name.size(); ++i) {
 				if(i % 2 == 0) {
@@ -576,12 +671,11 @@ void run_reml_minque(
 					}
 				}
 			}
-			#pragma omp parallel for
 			for(int l=0; l<per_vc; ++l) {
 				int g = param_index(l,0);
 				int k = param_index(l,1);
-				grm.block(g*keep_num,k*keep_num,keep_num,keep_num).triangularView<StrictlyLower>() += grm.block(g*keep_num,k*keep_num,keep_num,keep_num).transpose();
-				if(g != k) grm.block(g*keep_num,k*keep_num,keep_num,keep_num).triangularView<StrictlyUpper>() = grm.block(g*keep_num,k*keep_num,keep_num,keep_num).transpose();
+				mirror_triangle(grm.block(g*keep_num,k*keep_num,keep_num,keep_num), true);
+				if(g != k) mirror_triangle(grm.block(g*keep_num,k*keep_num,keep_num,keep_num), false);
 
 				grm.block(g*keep_num,k*keep_num,keep_num,keep_num).diagonal() = param(l*n_vcs+(n_vcs-1))*rmat.col(l) + dd * param.segment(l*n_vcs, n_vcs-1);
 			}
@@ -607,7 +701,7 @@ void run_reml_minque(
 		}
 		
 		std::cout<<"Trying Cholesky(H)."<<std::endl;
-		llt.compute(grm);
+		llt.compute();
 		if(llt.info() == Success) {
 			std::cout<<"Cholesky(H) completed normally."<<std::endl;
 			if(verbose) std::cout<<"The reciprocal condition number of H = "<<llt.rcond()<<std::endl;
@@ -617,7 +711,7 @@ void run_reml_minque(
 			lltXtHinvX.compute(XtHinvX);
 			
 			PYstar.col(0) = llt.solve(yvec);
-			PYstar.rightCols(n_rand_vec) = llt.matrixU().solve(Vrand);
+			PYstar.rightCols(n_rand_vec) = llt.solve_upper(Vrand);
 			project_xmat(HinvX,lltXtHinvX,xmat,PYstar);
 
 			for(i=0; i<vc_name.size(); ++i) {
