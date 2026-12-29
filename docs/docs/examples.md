@@ -191,7 +191,7 @@ MPH can **effectively** do [GCI-GREML](https://www.nature.com/articles/ng.3912).
 Estimating the proportion of phenotypic variance contributed by genotype–covariate interaction effects for the [QTL-MAS 2012](#qtl-mas-2012) dataset
 
 1. Make a genotype–covariate interaction GRM for a categorical covariate.
-2. Run REML using a GRM list file like [**this**](https://github.com/jiang18/mph/blob/main/examples/QTL-MAS-2012/gci.grms.txt).
+2. Run REML using a GRM list file like [**this**](https://github.com/jiang18/mph/blob/main/examples/QTL-MAS-2012/GCI.grms.txt).
 
 ```shell
 # The R scripts are documented at https://jiang18.github.io/mph/scripts/.
