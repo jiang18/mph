@@ -79,6 +79,7 @@ struct MissingCount {
 void count_missing(const Ref<MatrixXc>& geno, MissingCount& missing);
 
 // GRM
+#include "matrix_util.h"
 void calc_grm_by_subset(const char grm_type, const float min_maf, const float min_hwep, 
 	Ref<MatrixXd> SS, const Ref<MatrixXc>& kmat, const Ref<VectorXd>& hwep, Ref<VectorXd> swt, 
 	Ref<MatrixXd> grm, double &sumwt, int &post_qc_marker_num);

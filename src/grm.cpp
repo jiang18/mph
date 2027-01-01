@@ -116,7 +116,7 @@ void write_dGRM_into_file(const std::string bin_file_prefix, const std::vector<s
 	ofs_bin.write((char*)(&sum2pq), sizeof(float));
 	VectorXf colvec(num);
 	for(i=0; i<num; ++i) {
-		colvec = grm.col(i).cast<float>();
+		colvec.tail(num-i) = grm.col(i).tail(num-i).cast<float>();
 		ofs_bin.write((char*)colvec.tail(num-i).data(), (num-i)*sizeof(float));
 	}
 	ofs_bin.close();
@@ -235,10 +235,7 @@ void read_grm_from_file(const std::string binary_grm_file_prefix, const std::vec
 	else if((vidx-vidx0==0).all()) return;
 	else {
 		// Filling the upper triangular part is only necessary for reordering.
-		#pragma omp parallel for
-		for(int i=1; i<grm_dim; ++i) {
-			grm.col(i).head(i) = grm.row(i).head(i);
-		}
+		mirror_triangle(grm, false);
 		
 		std::map<int, int> midx;
 		for(int i=0; i<vidx.size(); ++i) 
@@ -339,10 +336,11 @@ void merge_grms(const std::string grm_list_file, const std::vector<std::string>&
 	}
 	std::cout<<"Reading the GRM list from ["+grm_list_file+"]."<<std::endl;
 	
-	out_grm.setZero();
+	set_zero(out_grm, true);
 	out_sum2pq = 0;
 	
 	MatrixXf grm (indi_keep.size(), indi_keep.size());
+	use_small_pages(grm);
 	float sum2pq;
 	while (std::getline(ifs, line)) {
 		if(line[line.size()-1] == '\r') line.erase(line.size()-1);
@@ -350,7 +348,7 @@ void merge_grms(const std::string grm_list_file, const std::vector<std::string>&
 		std::string vc_i;
 		ss >> vc_i;
 		read_grm_from_file(vc_i, indi_keep, sum2pq, grm);
-		out_grm.triangularView<Lower>() += grm;
+		add_lower(out_grm, grm, 1);
 		out_sum2pq += sum2pq;
 		std::cout<<"GRM ["<<vc_i<<"] has been merged."<<std::endl;
 	}
@@ -372,6 +370,7 @@ void deduct_grms(const std::string grm_list_file, const std::vector<std::string>
 	int line_num = 0;
 	
 	MatrixXf grm (indi_keep.size(), indi_keep.size());
+	use_small_pages(grm);
 	float sum2pq;
 	while (std::getline(ifs, line)) {
 		line_num ++;
@@ -381,11 +380,12 @@ void deduct_grms(const std::string grm_list_file, const std::vector<std::string>
 		ss >> vc_i;
 		read_grm_from_file(vc_i, indi_keep, sum2pq, grm);
 		if(line_num == 1) {
-			out_grm.triangularView<Lower>() = grm;
+			set_zero(out_grm, true);
+			add_lower(out_grm, grm, 1);
 			out_sum2pq = sum2pq;
 			std::cout<<"GRM ["<<vc_i<<"] has been read."<<std::endl;
 		} else {
-			out_grm.triangularView<Lower>() -= grm;
+			add_lower(out_grm, grm, -1);
 			out_sum2pq -= sum2pq;
 			std::cout<<"GRM ["<<vc_i<<"] has been deducted."<<std::endl;
 			
@@ -408,9 +408,10 @@ void sum_grms(const std::string grm_list_file, const std::vector<std::string>& i
 	std::cout<<"Reading the GRM list from ["+grm_list_file+"]."<<std::endl;
 	
 	gvar = 0;
-	out_grm.setZero();
+	set_zero(out_grm, true);
 	
 	MatrixXf grm (indi_keep.size(), indi_keep.size());
+	use_small_pages(grm);
 	float sum2pq;
 	while (std::getline(ifs, line)) {
 		if(line[line.size()-1] == '\r') line.erase(line.size()-1);
@@ -419,7 +420,7 @@ void sum_grms(const std::string grm_list_file, const std::vector<std::string>& i
 		float wt = 1.0;
 		ss >> vc_i >> wt;
 		read_grm_from_file(vc_i, indi_keep, sum2pq, grm);
-		out_grm.triangularView<Lower>() += grm * (wt/sum2pq);
+		add_lower(out_grm, grm, wt/sum2pq);
 		gvar += wt;
 		std::cout<<"GRM ["<<vc_i<<"] has been added."<<std::endl;
 	}
@@ -487,6 +488,46 @@ void make_core(const std::string grm_list_file, const std::vector<std::string>& 
 	}
 }
 
+// Copy the strictly lower triangle of grm into the strictly upper (transposed) or strictly lower triangle of out.
+static void store_triangle(MatrixXf& out, const MatrixXf& grm, const bool to_upper)
+{
+	const int n = grm.rows(), tile = 128;
+	#pragma omp parallel for schedule(dynamic)
+	for(int j0=0; j0<n; j0+=tile) {
+		const int nj = std::min(tile, n-j0);
+		for(int i0=j0; i0<n; i0+=tile) {
+			const int ni = std::min(tile, n-i0);
+			if(i0 == j0) {
+				for(int j=j0; j<j0+nj; ++j)
+					for(int i=j+1; i<j0+nj; ++i) (to_upper ? out(j,i) : out(i,j)) = grm(i,j);
+			} else if(to_upper) out.block(j0,i0,nj,ni) = grm.block(i0,j0,ni,nj).transpose();
+			else out.block(i0,j0,ni,nj) = grm.block(i0,j0,ni,nj);
+		}
+	}
+}
+
+// Strictly lower triangle of out = elementwise product of two matrices, each stored in an upper or lower triangle.
+static void multiply_triangles(MatrixXf& out, const MatrixXf& a, const bool a_upper, const MatrixXf& b, const bool b_upper)
+{
+	const int n = out.rows(), tile = 128;
+	#pragma omp parallel for schedule(dynamic)
+	for(int j0=0; j0<n; j0+=tile) {
+		const int nj = std::min(tile, n-j0);
+		for(int i0=j0; i0<n; i0+=tile) {
+			const int ni = std::min(tile, n-i0);
+			if(i0 == j0) {
+				for(int j=j0; j<j0+nj; ++j)
+					for(int i=j+1; i<j0+nj; ++i) out(i,j) = (a_upper ? a(j,i) : a(i,j)) * (b_upper ? b(j,i) : b(i,j));
+				continue;
+			}
+			if(a_upper) out.block(i0,j0,ni,nj) = a.block(j0,i0,nj,ni).transpose();
+			else out.block(i0,j0,ni,nj) = a.block(i0,j0,ni,nj);
+			if(b_upper) out.block(i0,j0,ni,nj).array() *= b.block(j0,i0,nj,ni).transpose().array();
+			else out.block(i0,j0,ni,nj).array() *= b.block(i0,j0,ni,nj).array();
+		}
+	}
+}
+
 void make_fore(const std::string grm_list_file, const std::vector<std::string>& indi_keep, const std::string output_file)
 {
 	std::vector<std::string> vc;
@@ -519,16 +560,21 @@ void make_fore(const std::string grm_list_file, const std::vector<std::string>& 
 	MatrixXf dd (indi_keep.size(), vc.size());
 	std::vector<MatrixXf> gg(n_packed);
 	MatrixXf grm(indi_keep.size(), indi_keep.size());
+	use_small_pages(grm);
 	float sumwt;
 	for(int i=0; i<vc.size(); ++i) {
 		line = vc[i];
 		read_grm_from_file(line, indi_keep, sumwt, grm);
 		
-		grm.triangularView<Lower>() /= sumwt;
+		divide_lower(grm, sumwt);
 		
-		if(i % 2 == 0) gg[i/2] = grm.transpose();
-		else gg[i/2].triangularView<Lower>() = grm;
-		dd.col(i) = gg[i/2].diagonal();
+		// Even-numbered GRMs are stored in the strictly upper triangle and odd-numbered ones in the strictly lower.
+		if(i % 2 == 0) {
+			gg[i/2].resize(grm.rows(), grm.cols());
+			if(i+1 == vc.size()) use_small_pages(gg[i/2]);
+		}
+		store_triangle(gg[i/2], grm, i % 2 == 0);
+		dd.col(i) = grm.diagonal();
 		
 		std::cout<<"GRM ["<<line<<"] has been obtained."<<std::endl;
 	}
@@ -536,19 +582,10 @@ void make_fore(const std::string grm_list_file, const std::vector<std::string>& 
 	for(int i=0; i<vc.size(); ++i) {
 		for(int j=i; j<vc.size(); ++j) {
 			std::cout<<"\nMaking the FORE relationship matrix for "<<lab[i]<<"x"<<lab[j]<<std::endl;
-			if((i % 2 == 0) && (j % 2 == 0)) {
-				grm.triangularView<StrictlyUpper>() = gg[i/2].cwiseProduct(gg[j/2]);
-				grm.triangularView<StrictlyLower>() = grm.transpose();
-			} else if((i % 2 == 0) && (j % 2 != 0)) {
-				grm.triangularView<StrictlyLower>() = gg[i/2].transpose().cwiseProduct(gg[j/2]);
-			} else if((i % 2 != 0) && (j % 2 == 0)) {
-				grm.triangularView<StrictlyLower>() = gg[i/2].cwiseProduct(gg[j/2].transpose());
-			} else {
-				grm.triangularView<StrictlyLower>() = gg[i/2].cwiseProduct(gg[j/2]);
-			}
+			multiply_triangles(grm, gg[i/2], i % 2 == 0, gg[j/2], j % 2 == 0);
 			grm.diagonal() = dd.col(i).array() * dd.col(j).array();
 			float scaling = grm.trace()/indi_keep.size();
-			grm.triangularView<Lower>() /= scaling;
+			divide_lower(grm, scaling);
 			
 			std::string this_output = output_file + ".fore." + lab[i] + "x" + lab[j];
 			write_grm_into_file(this_output, indi_keep, 1, grm);

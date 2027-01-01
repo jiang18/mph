@@ -2,40 +2,6 @@
 #include <random>
 #include <sys/stat.h>
 
-// Set all elements to zero.
-static void set_zero(MatrixXf& mat)
-{
-	#pragma omp parallel for
-	for(int j=0; j<mat.cols(); ++j) mat.col(j).setZero();
-}
-
-/*
-Fill one triangle of a square matrix from the other, tile by tile for cache efficiency:
-  to_lower: strictly lower += transpose of strictly upper
-  otherwise: strictly upper = transpose of strictly lower
-Each tile is written by one thread, and the source triangle is only read.
-*/
-static void mirror_triangle(Ref<MatrixXf> mat, const bool to_lower)
-{
-	const int n = mat.rows();
-	const int tile = 128;
-	#pragma omp parallel for schedule(dynamic)
-	for(int j0=0; j0<n; j0+=tile) {
-		const int nj = std::min(tile, n-j0);
-		for(int j=j0; j<j0+nj; ++j) {
-			for(int i=j+1; i<j0+nj; ++i) {
-				if(to_lower) mat(i,j) += mat(j,i);
-				else mat(j,i) = mat(i,j);
-			}
-		}
-		for(int i0=j0+tile; i0<n; i0+=tile) {
-			const int ni = std::min(tile, n-i0);
-			if(to_lower) mat.block(i0,j0,ni,nj).noalias() += mat.block(j0,i0,nj,ni).transpose();
-			else mat.block(j0,i0,nj,ni).noalias() = mat.block(i0,j0,ni,nj).transpose();
-		}
-	}
-}
-
 /*
 In-place Cholesky decomposition using the lower triangle, H = LL'.
 This does the same as Eigen's LLT<Ref<MatrixXf> > but avoids two single-threaded steps in LLT::compute():
@@ -315,6 +281,7 @@ void run_reml_minque(
 			wt(i) = sumwt;
 			if(i % 2 == 0) {
 				gg[i/2].resize(keep_num, keep_num);
+				if(i+1 == vc_name.size()) use_small_pages(gg[i/2]); // only one triangle is used
 				#pragma omp parallel for
 				for(int j=1; j<keep_num; ++j) 
 					gg[i/2].col(j).head(j) = grm.row(j).head(j);
@@ -421,7 +388,8 @@ void run_reml_minque(
 	std::cout<<"\nStarted REML/MINQUE iteration 1"<<std::endl;
 	std::cout<<"Updating H = sum(relationship-matrix * varcomp)."<<std::endl;
 	grm.resize(keep_num*num_traits, keep_num*num_traits);
-	set_zero(grm);
+	if(save_mem) use_small_pages(grm);
+	set_zero(grm, save_mem);
 	MatrixXf igg;
 	if(!save_mem) {
 		for(i=0; i<vc_name.size(); ++i) {
@@ -455,6 +423,7 @@ void run_reml_minque(
 		}
 	} else {
 		igg.resize(keep_num, keep_num);
+		use_small_pages(igg);
 		for (i=0; i<vc_name.size(); ++i) {
 			read_grm_from_file(vc_name[i], indi_keep, sumwt, igg, false);
 			wt(i) = sumwt;
@@ -467,11 +436,10 @@ void run_reml_minque(
 				}
 			}
 		}
-		#pragma omp parallel for
 		for(int l=0; l<per_vc; ++l) {
 			int g = param_index(l,0);
 			int k = param_index(l,1);
-			if(g != k) grm.block(g*keep_num,k*keep_num,keep_num,keep_num).triangularView<StrictlyUpper>() = grm.block(g*keep_num,k*keep_num,keep_num,keep_num).transpose();
+			if(g != k) mirror_triangle(grm.block(g*keep_num,k*keep_num,keep_num,keep_num), false);
 			grm.block(g*keep_num,k*keep_num,keep_num,keep_num).diagonal() += param(l*n_vcs+(n_vcs-1))*rmat.col(l);
 		}
 	}
@@ -648,7 +616,7 @@ void run_reml_minque(
 		}
 		
 		std::cout<<"Updating H = sum(relationship-matrix * varcomp)."<<std::endl;
-		set_zero(grm);
+		set_zero(grm, save_mem);
 		if(!save_mem) {
 			for(i=0; i<vc_name.size(); ++i) {
 				if(i % 2 == 0) {
@@ -691,11 +659,10 @@ void run_reml_minque(
 					}
 				}
 			}
-			#pragma omp parallel for
 			for(int l=0; l<per_vc; ++l) {
 				int g = param_index(l,0);
 				int k = param_index(l,1);
-				if(g != k) grm.block(g*keep_num,k*keep_num,keep_num,keep_num).triangularView<StrictlyUpper>() = grm.block(g*keep_num,k*keep_num,keep_num,keep_num).transpose();
+				if(g != k) mirror_triangle(grm.block(g*keep_num,k*keep_num,keep_num,keep_num), false);
 				grm.block(g*keep_num,k*keep_num,keep_num,keep_num).diagonal() += param(l*n_vcs+(n_vcs-1))*rmat.col(l);
 			}
 		}

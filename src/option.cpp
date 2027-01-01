@@ -14,21 +14,22 @@ int main(int argc, char **argv)
 	std::cout<<"***************************************************************************"<<std::endl;
 	std::cout<<"* MPH by Jicai Jiang"<<std::endl;
 	std::cout<<"* MINQUE for Partitioning Heritability"<<std::endl;
-	std::cout<<"* Version 0.56.0 (December 27, 2026)"<<std::endl;
+	std::cout<<"* Version 0.57.0 (January 1, 2027)"<<std::endl;
 	std::cout<<"* (C) 2021-present, Jicai Jiang, NC State University"<<std::endl;
 	std::cout<<"***************************************************************************"<<std::endl;
     
 	time_t start=std::time(nullptr);
 	std::cout<<"Analysis started: "<<std::ctime(&start)<<std::endl;
+	int exit_code = 0;
 	try{ option(argc, argv); }
-	catch(const std::string &err_msg){ std::cerr<<"\n"<<err_msg<<std::endl; }
-	catch(const char *err_msg){ std::cerr<<"\n"<<err_msg<<std::endl; }
+	catch(const std::string &err_msg){ std::cerr<<"\n"<<err_msg<<std::endl; exit_code = 1; }
+	catch(const char *err_msg){ std::cerr<<"\n"<<err_msg<<std::endl; exit_code = 1; }
 	time_t end=std::time(nullptr);
 	std::cout<<"\nAnalysis finished: "<<std::ctime(&end);
 	long time_used=end-start;
 	std::cout<<"Computational time: "<<time_used/3600<<":"<<(time_used%3600)/60<<":"<<time_used%60<<std::endl;
 
-	return 0;
+	return exit_code;
 }
 
 void option(int option_num, char **option_str) {
@@ -409,6 +410,7 @@ void option(int option_num, char **option_str) {
 		std::vector<std::string> indi_keep;
 		get_grm_indi(indi_file, indi_keep);
 		MatrixXf mgrm (indi_keep.size(), indi_keep.size());
+		use_small_pages(mgrm);
 		float sumwt;
 		merge_grms(grm_list_file, indi_keep, sumwt, mgrm);
 		std::cout<<"GRM combining finished.\n"<<std::endl;
@@ -447,6 +449,7 @@ void option(int option_num, char **option_str) {
 		std::vector<std::string> indi_keep;
 		get_grm_indi(indi_file, indi_keep);
 		MatrixXf mgrm (indi_keep.size(), indi_keep.size());
+		use_small_pages(mgrm);
 		float sumwt;
 		deduct_grms(grm_list_file, indi_keep, sumwt, mgrm);
 		std::cout<<"GRM deduction finished.\n"<<std::endl;
@@ -557,7 +560,7 @@ void option(int option_num, char **option_str) {
 		
 		// code block added June-20-2022
 		VectorXf dgg = sgrm.diagonal();
-		sgrm.triangularView<Upper>() = sgrm.transpose();
+		mirror_triangle(sgrm, false);
 		
 		sgrm.diagonal().array() += 1e-4 * gvar;
 		LLT<Ref<MatrixXf> > llt(sgrm);
@@ -582,9 +585,15 @@ void option(int option_num, char **option_str) {
 		// code block edited June-21-2022
 		int trn_size = sgrm.rows() * 0.9;
 		sgrm.diagonal() = dgg.array() + (1.0-h2[0])/h2[0]*gvar;
-		sgrm.triangularView<Lower>() = sgrm.transpose();
+		// Restore the strictly lower triangle, which has been overwritten by L.
+		#pragma omp parallel for schedule(static,64)
+		for(int j=0; j<sgrm.cols(); ++j) sgrm.col(j).tail(sgrm.rows()-j-1).setZero();
+		mirror_triangle(sgrm, true);
 		std::cout<<"\nComputed V = S + var_e*I.\n";
-		MatrixXf py = sgrm.topLeftCorner(trn_size,trn_size).llt().solve(pheno.topRows(trn_size));
+		// The Cholesky is done in place. Only the lower triangle is overwritten, and S(training x validation) is in the upper.
+		Ref<MatrixXf> vtrn = sgrm.topLeftCorner(trn_size,trn_size);
+		LLT<Ref<MatrixXf> > llt_trn(vtrn);
+		MatrixXf py = llt_trn.solve(pheno.topRows(trn_size));
 		sgrm.diagonal() = dgg;
 		MatrixXf egv = sgrm.topRightCorner(trn_size, sgrm.rows()-trn_size).transpose() * py;
 		std::cout<<"Completed S(validation x training) * solve(V(training), p(training)).\n";
@@ -615,7 +624,8 @@ void option(int option_num, char **option_str) {
 		
 		std::string vc_file = mq_file + ".mq.vc.csv";
 		std::vector<std::string> vc_name;
-		std::vector<float> vc_init;
+		std::vector<std::string> traits;
+		std::vector<std::vector<std::string> > vc_rows;
 		std::ifstream ifs;
 		std::string line;
 		// read MQ VC file
@@ -629,10 +639,24 @@ void option(int option_num, char **option_str) {
 		while (std::getline(ifs, line)) {
 			if(line[line.size()-1] == '\r') line.erase(line.size()-1);
 			std::vector<std::string> temp = StrFunc::split(line, ',');
-			vc_name.push_back(temp[2]);
-			vc_init.push_back(std::stof(temp[4]));
+			if(temp[0] == temp[1]) traits.push_back(temp[0]);
+			vc_rows.push_back(temp);
 		}
 		ifs.close();
+		traits.erase(std::unique(traits.begin(), traits.end()), traits.end());
+		const int n_traits = traits.size();
+		const int n_vcs = n_traits>0 ? vc_rows.size() / (n_traits*(n_traits+1)/2) : 0;
+		if(n_vcs < 2 || vc_rows.size() != n_vcs*n_traits*(n_traits+1)/2) throw("\nError: unexpected number of rows in the MQ VC file.\n");
+		// The rows are ordered by trait pair and then by GRM. vcov[i] is the genetic covariance matrix of traits for GRM i.
+		for(int i=0; i<n_vcs; ++i) vc_name.push_back(vc_rows[i][2]);
+		std::vector<MatrixXf> vcov(n_vcs, MatrixXf::Zero(n_traits, n_traits));
+		for(int r=0; r<vc_rows.size(); ++r) {
+			const int g = std::find(traits.begin(), traits.end(), vc_rows[r][0]) - traits.begin();
+			const int k = std::find(traits.begin(), traits.end(), vc_rows[r][1]) - traits.begin();
+			if(g == n_traits || k == n_traits || vc_rows[r][2] != vc_name[r % n_vcs]) throw("\nError: unexpected row order in the MQ VC file.\n");
+			vcov[r % n_vcs](g,k) = vcov[r % n_vcs](k,g) = std::stof(vc_rows[r][4]);
+		}
+		std::cout<<"There are "<<n_traits<<" traits in the VC file."<<std::endl;
 		if(n_grms == 0) n_grms = vc_name.size()-1;
 		if(n_grms > vc_name.size()-1) throw("\nError: --num_grms you specified is too big.\n");
 		std::cout<<"There are "<<n_grms<<" GRMs (or general rel. matrices) in the VC file."<<std::endl;
@@ -645,7 +669,7 @@ void option(int option_num, char **option_str) {
 		
 		// read MQ PY file
 		std::string py_file = mq_file + ".mq.py.csv";
-		std::map<std::string, float> indi2py;
+		std::map<std::string, std::vector<float> > indi2py;
 		ifs.open(py_file);
 		if(!ifs.is_open()) {
 			std::cout<<"Cannot open "<<py_file<<std::endl;
@@ -656,42 +680,53 @@ void option(int option_num, char **option_str) {
 		while (std::getline(ifs, line)) {
 			if(line[line.size()-1] == '\r') line.erase(line.size()-1);
 			std::vector<std::string> temp = StrFunc::split(line, ',');
-			indi2py[temp[0]] = std::stof(temp[1]);
+			if(temp.size() != n_traits + 1) throw("\nError: the number of traits differs between the MQ VC and PY files.\n");
+			std::vector<float>& values = indi2py[temp[0]];
+			for(int t=0; t<n_traits; ++t) values.push_back(std::stof(temp[t+1]));
 		}
 		ifs.close();
 		std::cout<<"There are "<<indi2py.size()<<" individuals in the PY file."<<std::endl;
 		
 		int num_training = 0;
-		VectorXf Py(indi_grm.size()); Py.setZero();
+		MatrixXf Py = MatrixXf::Zero(indi_grm.size(), n_traits);
 		for(int i=0; i<indi_grm.size(); ++i) {
 			if(indi2py.find(indi_grm[i]) != indi2py.end()) {
-				Py(i) = indi2py[indi_grm[i]];
+				for(int t=0; t<n_traits; ++t) Py(i,t) = indi2py[indi_grm[i]][t];
 				num_training ++;
 			}
 		}
 		std::cout<<"There are "<<num_training<<" training individuals.\n"<<std::endl;
 		
 		MatrixXf grm(indi_grm.size(), indi_grm.size());
-		MatrixXf blup(indi_grm.size(),n_grms);
+		use_small_pages(grm);
+		MatrixXf blup(indi_grm.size(), n_grms*n_traits); // ordered by trait and then by GRM
 		float sumwt;
 		for (int i=0; i<n_grms; ++i) {
 			line = vc_name[i];
 			read_grm_from_file(line, indi_grm, sumwt, grm);
-			grm.triangularView<Lower>() /= sumwt;
+			divide_lower(grm, sumwt);
 			std::cout<<"GRM ["<<line<<"] has been obtained."<<std::endl;
 			
-			blup.col(i) = grm.selfadjointView<Lower>() * (Py * vc_init[i]);
+			if(n_traits == 1) blup.col(i) = grm.selfadjointView<Lower>() * (Py.col(0) * vcov[i](0,0));
+			else for(int t=0; t<n_traits; ++t) blup.col(t*n_grms+i) = grm.selfadjointView<Lower>() * VectorXf(Py * vcov[i].col(t));
 			std::cout<<"EBLUP for ["<<line<<"] has been computed.\n"<<std::endl;
 		}
 		std::cout<<"Completed empirical best linear unbiased predictions."<<std::endl;
 		
 		std::ofstream ofs (output_file + ".mq.blup.csv", std::ofstream::out);
-		ofs<<"IID,sum";
-		for (int i=0; i<n_grms; ++i) ofs<<","<<vc_name[i];
+		ofs<<"IID";
+		for (int t=0; t<n_traits; ++t) {
+			const std::string prefix = n_traits>1 ? traits[t] + "." : "";
+			ofs<<","<<prefix<<"sum";
+			for (int i=0; i<n_grms; ++i) ofs<<","<<prefix<<vc_name[i];
+		}
 		ofs<<"\n";
 		for(int i=0; i<indi_grm.size(); ++i) {
-			ofs<<indi_grm[i]<<","<<blup.row(i).sum();
-			for (int j=0; j<n_grms; ++j) ofs<<","<<blup(i,j);
+			ofs<<indi_grm[i];
+			for (int t=0; t<n_traits; ++t) {
+				ofs<<","<<blup.row(i).segment(t*n_grms, n_grms).sum();
+				for (int j=0; j<n_grms; ++j) ofs<<","<<blup(i,t*n_grms+j);
+			}
 			ofs<<"\n";
 		}
 		ofs.close();
@@ -781,13 +816,16 @@ void option(int option_num, char **option_str) {
 		std::map<std::string, float>().swap(marker2weight);
 		
 		// variables for making GRM
-		int subset_size = 50e6/keep_num;
+		// At least 500 SNPs per subset, because the GRM update is slow for small subsets.
+		int subset_size = std::max(500, int(50e6/keep_num));
 		const int num_sets = pre_qc_marker_num/subset_size;
 		const int rest_size = pre_qc_marker_num % subset_size;
 		MatrixXc kmat(keep_num, subset_size);
 		MatrixXd SS = MatrixXd::Zero(keep_num, subset_size);
 		std::cout<<"\nSplit SNPs into "<<num_sets + (rest_size>0 ? 1:0)<<" subsets.\n";
-		MatrixXd grm = MatrixXd::Zero(keep_num, keep_num);
+		MatrixXd grm(keep_num, keep_num);
+		use_small_pages(grm); // only the lower triangle is used
+		set_zero(grm, true);
 		double sumwt = 0;
 		int post_qc_marker_num = 0;
 		MissingCount missing;
