@@ -713,7 +713,7 @@ When <code>--binary_grm_file</code> is used with <code>--grm_list</code>, its in
 <pre><code class="language-sh">mph --pred --mq_file milk --output milk
 </code></pre>
 <p>MPH computes EBLUPs using the output of <code>--reml</code> and outputs them to a file with a suffix of <strong>.mq.blup.csv</strong>. For genomic partitioning, EBLUPs are the estimates of direct genomic values. </p>
-<p><strong>Multi-trait BLUP is not currently supported.</strong></p>
+<p>For multi-trait REML results, MPH computes multi-trait EBLUPs using the estimated genetic covariances. The output columns are prefixed with trait names (e.g., <code>milk.sum</code> and <code>fat.sum</code>).</p>
 <h2 id="general-relationship-matrix">General relationship matrix</h2>
 <p>The <code>--grm_list</code> file can list any <strong>general</strong> relationship matrix, not necessarily a <strong>genomic</strong> relationship matrix.</p>
 <p><a href="../scripts/#grm-inputoutput">Auxiliary scripts</a> are provided to convert a general relationship matrix to the MPH format.</p></div>
