@@ -1,5 +1,12 @@
 # Change Log
 
+## Jan 01, 2027 (v0.57.0)
+- Added support for multi-trait predictions in --pred.
+- Reduced the memory use of --make_grm by about half.
+- Reduced the memory use of --reml/--minque by up to half with --save_memory.
+- Reduced the memory use of --merge_grms, --deduct_grms, --make_fore, --simulate, and --pred, and parallelized their matrix operations.
+- Increased the SNP batch size in --make_grm for more than 100,000 individuals to improve speed.
+
 ## Dec 27, 2026 (v0.56.0)
 - Added support for PLINK 2 PGEN files in --make_grm (--pfile). Only hard calls are used.
 - Improved the speed of genotype reading in --make_grm.
