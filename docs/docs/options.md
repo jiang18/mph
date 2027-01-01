@@ -225,7 +225,7 @@ mph --pred --mq_file milk --output milk
 ```
 MPH computes EBLUPs using the output of `--reml` and outputs them to a file with a suffix of **.mq.blup.csv**. For genomic partitioning, EBLUPs are the estimates of direct genomic values. 
 
-**Multi-trait BLUP is not currently supported.**
+For multi-trait REML results, MPH computes multi-trait EBLUPs using the estimated genetic covariances. The output columns are prefixed with trait names (e.g., `milk.sum` and `fat.sum`).
 
 ## General relationship matrix
 The `--grm_list` file can list any **general** relationship matrix, not necessarily a **genomic** relationship matrix.
