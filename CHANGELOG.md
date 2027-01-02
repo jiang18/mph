@@ -1,5 +1,9 @@
 # Change Log
 
+## Jan 01, 2027 (v0.57.1)
+- Improved the convergence of multi-trait REML/MINQUE, especially for highly correlated traits.
+- Improved the speed of REML/MINQUE by using a blocked Cholesky decomposition and parallelizing several single-threaded steps.
+
 ## Jan 01, 2027 (v0.57.0)
 - Added support for multi-trait predictions in --pred.
 - Reduced the memory use of --make_grm by about half.
