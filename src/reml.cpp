@@ -1005,64 +1005,14 @@ void project_xmat(
 	Y = Y - HinvX * lltXtHinvX.solve(X.transpose() * Y);
 }
 
-// y = a*x^2 + b*x + c
-void optim_quad (
-	const double a,
-	const double b,
-	const double c,
-	const double xlb,
-	const double xub,
-	double &xmin,
-	double &xmax,
-	double &ymin,
-	double &ymax
- )
-{
-	double x0 = -b/(2*a);
-	double y0 = a*x0*x0 + b*x0 + c;
-	double ylb = a*xlb*xlb + b*xlb + c;
-	double yub = a*xub*xub + b*xub + c;
-	
-	if(xlb < x0 && x0 < xub) {
-		if(y0 < ylb) {
-			xmin = x0;
-			ymin = y0;
-			if(ylb < yub) {
-				xmax = xub;
-				ymax = yub;
-			} else {
-				xmax = xlb;
-				ymax = ylb;
-			}
-		} else {
-			xmax = x0;
-			ymax = y0;
-			if(ylb < yub) {
-				xmin = xlb;
-				ymin = ylb;
-			} else {
-				xmin = xub;
-				ymin = yub;
-			}
-		}
-		return;
-	}
-	
-	if(ylb < yub) {
-		xmin = xlb;
-		xmax = xub;
-		ymin = ylb;
-		ymax = yub;
-	} else {
-		xmin = xub;
-		xmax = xlb;
-		ymin = yub;
-		ymax = ylb;
-	}
-}
-
-// maximize p' * grad - 0.5 * p' * FI *p
-// s.t. ||diag(FI) * p|| <= delta
+/*
+Trust-region step by the dogleg method:
+maximize grad'*p - 0.5*p'*FI*p, subject to ||diag(FI)*p|| <= delta.
+The dogleg path runs from 0 to the best steepest-descent step and then to the Newton step. Because FI is
+positive definite, both the step length and the objective increase along the path. The best step is thus the
+Newton step if it is within the radius, and otherwise the point where the path crosses the radius.
+tau_sd and tau_nr are the weights of the two steps. Returns the predicted increase in the objective.
+*/
 float dogleg (
 	const VectorXf &grad,
 	const MatrixXf &FI,
@@ -1071,87 +1021,47 @@ float dogleg (
 	float &tau_nr,
 	float &tau_sd )
 {
-	double ret_f;
-// Given diag = diag(FI), 
-// p = diag * p
-// g = inv(diag)*(-grad)
-// B = inv(diag)*FI*inv(diag)
-// minimize p' * g + 0.5 * p' * B *p
-// s.t. ||p|| <= delta
-// Must use double here, because FI can be nearly singular (e.g., for highly correlated traits).
-	MatrixXd F = FI.cast<double>();
-	VectorXd diag = F.diagonal();
-	VectorXd sq = diag.cwiseSqrt();
-	VectorXd gd = grad.cast<double>();
-	VectorXd g = -gd.cwiseQuotient(diag);
-	MatrixXd B = diag.cwiseInverse().asDiagonal() * F * diag.cwiseInverse().asDiagonal();
+	// Must use double here, because FI can be nearly singular (e.g., for highly correlated traits).
+	const MatrixXd F = FI.cast<double>();
+	const VectorXd g = grad.cast<double>();
+	const VectorXd diag = F.diagonal();
+	const double radius = delta;
 	
-	VectorXd pu = -g.dot(g)/g.dot(B*g) * g;
-	// Newton step: inverse(B)*(-g), solved after scaling FI to a unit diagonal
-	MatrixXd C = sq.cwiseInverse().asDiagonal() * F * sq.cwiseInverse().asDiagonal();
-	VectorXd pb = sq.cwiseProduct(C.ldlt().solve(gd.cwiseQuotient(sq)));
-	VectorXd pd = pb - pu;
+	// Newton step: inverse(FI)*grad, solved after scaling FI to a unit diagonal
+	const VectorXd scale = diag.cwiseSqrt().cwiseInverse();
+	const LLT<MatrixXd> llt(scale.asDiagonal() * F * scale.asDiagonal());
+	const bool has_newton = (llt.info() == Success);
+	VectorXd newton = VectorXd::Zero(g.size());
+	if(has_newton) newton = scale.cwiseProduct(llt.solve(scale.cwiseProduct(g)));
 	
-// 0<=tau<=1, funcU_tau = tau*pu.dot(g) + 0.5 * tau^2 * pu.dot(B * pu)
-	double tauU_min, tauU_max, funcU_min, funcU_max;
-	optim_quad(0.5 * pu.dot(B * pu), pu.dot(g), 0, 0, std::min(1.0, (double)delta/pu.norm()), tauU_min, tauU_max, funcU_min, funcU_max);
-	
-// 0<=tau<=1, p_tau = pu + tau * pd
-// tau^2 * pd.dot(pd) + 2*tau*pd.dot(pu) + pu.dot(pu) - delta^2 <= 0
-// funcB_tau = 0.5 * tau^2 * pd.dot(B * pd) + tau*[pu.dot(B*pd)+pd.dot(g)] + 0.5 * pu.dot(B * pu) + pu.dot(g)
-	double constrain_a = pd.dot(pd);
-	double constrain_b = 2*pd.dot(pu);
-	double constrain_c = pu.dot(pu) - (double)delta*delta;
-	double constrain_delta = std::pow(constrain_b, 2) - 4*constrain_a*constrain_c;
-	
-	double funcB_a = 0.5 * pd.dot(B * pd);
-	double funcB_b = pu.dot(B*pd)+pd.dot(g);
-	double funcB_c = 0.5 * pu.dot(B * pu) + pu.dot(g);
-	double tauB_min, funcB_min, tauB_max, funcB_max;
-	if(constrain_delta < 0){
-		p = (tauU_min * pu.cwiseQuotient(diag)).cast<float>();
-		ret_f = -funcU_min;
-		tau_sd = tauU_min;
-		tau_nr = 0;
-	} else if(constrain_delta == 0) {
-		tauB_min = -constrain_b/(2*constrain_a);
-		funcB_min = tauB_min*tauB_min*funcB_a + tauB_min*funcB_b + funcB_c;
-		if(funcB_min < funcU_min) {
-			p = ((pu + tauB_min*pd).cwiseQuotient(diag)).cast<float>();
-			ret_f = -funcB_min;
-			tau_sd = 1-tauB_min;
-			tau_nr = tauB_min;
-		} else {
-			p = (tauU_min * pu.cwiseQuotient(diag)).cast<float>();
-			ret_f = -funcU_min;
-			tau_sd = tauU_min;
-			tau_nr = 0;
-		}
+	VectorXd step;
+	if(has_newton && diag.cwiseProduct(newton).norm() <= radius) {
+		step = newton;
+		tau_sd = 0;
+		tau_nr = 1;
 	} else {
-		double tauB_lb = (-constrain_b - std::sqrt(constrain_delta))/(2*constrain_a);
-		double tauB_ub = (-constrain_b + std::sqrt(constrain_delta))/(2*constrain_a);
+		// best step along the steepest-descent direction (in the scaled space)
+		VectorXd sd = g.cwiseQuotient(diag.cwiseAbs2());
+		sd *= g.dot(sd) / sd.dot(F*sd);
+		const VectorXd u = diag.cwiseProduct(sd);
+		const double u_norm = u.norm();
 		
-		if(tauB_ub <= 0 || tauB_lb > 1) {
-			p = (tauU_min * pu.cwiseQuotient(diag)).cast<float>();
-			ret_f = -funcU_min;
-			tau_sd = tauU_min;
+		if(!has_newton || u_norm >= radius) {
+			tau_sd = std::min(1.0, radius/u_norm);
 			tau_nr = 0;
+			step = std::min(1.0, radius/u_norm) * sd;
 		} else {
-			optim_quad(funcB_a, funcB_b, funcB_c, std::max(0.0,tauB_lb), std::min(1.0, tauB_ub), tauB_min, tauB_max, funcB_min, funcB_max);
-			
-			if(funcB_min < funcU_min) {
-				p = ((pu + tauB_min*pd).cwiseQuotient(diag)).cast<float>();
-				ret_f = -funcB_min;
-				tau_sd = 1-tauB_min;
-				tau_nr = tauB_min;
-			} else {
-				p = (tauU_min * pu.cwiseQuotient(diag)).cast<float>();
-				ret_f = -funcU_min;
-				tau_sd = tauU_min;
-				tau_nr = 0;
-			}
+			// solve ||u + t*v|| = radius for 0 < t < 1
+			const VectorXd v = diag.cwiseProduct(newton - sd);
+			const double uv = u.dot(v);
+			const double gap = (radius - u_norm) * (radius + u_norm);
+			const double t = gap / (uv + std::sqrt(uv*uv + v.squaredNorm()*gap));
+			tau_sd = 1 - t;
+			tau_nr = t;
+			step = sd + t * (newton - sd);
 		}
 	}
+	p = step.cast<float>();
 	std::cout<<"Step = "<<tau_sd<<" steepest descent + "<<tau_nr<<" Newton-Raphson."<<std::endl;
-	return(ret_f);
+	return g.dot(step) - 0.5 * step.dot(F*step);
 }
