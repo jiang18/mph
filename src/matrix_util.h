@@ -19,6 +19,23 @@ template <typename Matrix> void use_small_pages(Matrix& mat)
 	if(end > start) madvise(reinterpret_cast<void*>(start), end - start, MADV_NOHUGEPAGE);
 }
 
+// Return the memory of a large matrix to the system with all threads, and make the matrix empty.
+// Freeing it directly takes one thread a noticeable time. A failure of madvise() is harmless.
+template <typename Matrix> void release_memory(Matrix& mat)
+{
+	const std::uintptr_t page = sysconf(_SC_PAGESIZE);
+	const std::uintptr_t start = (reinterpret_cast<std::uintptr_t>(mat.data()) + page - 1) / page * page;
+	const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(mat.data() + mat.size()) / page * page;
+	const std::uintptr_t step = 16384 * page;
+	const long num_steps = end > start ? (end - start + step - 1) / step : 0;
+	#pragma omp parallel for schedule(dynamic)
+	for(long k=0; k<num_steps; ++k) {
+		const std::uintptr_t pos = start + k*step;
+		madvise(reinterpret_cast<void*>(pos), std::min(step, end - pos), MADV_DONTNEED);
+	}
+	mat.resize(0, 0);
+}
+
 // Set all elements, or only the lower triangle, to zero.
 template <typename Matrix> void set_zero(Matrix& mat, const bool lower_only)
 {

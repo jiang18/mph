@@ -13,8 +13,7 @@ public:
 	void compute()
 	{
 		if(with_norm) compute_l1norm();
-		const int info = LAPACKE_spotrf(LAPACK_COL_MAJOR, 'L', mat.rows(), mat.data(), mat.outerStride());
-		status = (info == 0) ? Success : NumericalIssue;
+		status = factorize() ? Success : NumericalIssue;
 	}
 	ComputationInfo info() const { return status; }
 	// inverse(H) * rhs
@@ -40,6 +39,26 @@ public:
 		return value;
 	}
 private:
+	/*
+	Blocked Cholesky decomposition. In tests it was faster than one LAPACKE_spotrf() call for the whole
+	matrix. It also avoids LAPACKE's NaN check of the whole matrix, which is single-threaded.
+	Returns false if the matrix is not positive definite.
+	*/
+	bool factorize()
+	{
+		const int n = mat.rows();
+		const int ld = mat.outerStride();
+		const int block = 4096;
+		for(int k=0; k<n; k+=block) {
+			const int b = std::min(block, n-k);
+			const int rest = n-k-b;
+			if(LAPACKE_spotrf(LAPACK_COL_MAJOR, 'L', b, &mat(k,k), ld) != 0) return false;
+			if(rest == 0) break;
+			cblas_strsm(CblasColMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit, rest, b, 1.0f, &mat(k,k), ld, &mat(k+b,k), ld);
+			cblas_ssyrk(CblasColMajor, CblasLower, CblasNoTrans, rest, b, -1.0f, &mat(k+b,k), ld, 1.0f, &mat(k+b,k+b), ld);
+		}
+		return true;
+	}
 	// L1 norm of the symmetric matrix stored in the lower triangle
 	void compute_l1norm()
 	{
@@ -450,11 +469,22 @@ void run_reml_minque(
 	}
 	std::cout<<"Cholesky(H) completed normally."<<std::endl;
 	if(verbose) std::cout<<"The reciprocal condition number of H = "<<llt.rcond()<<std::endl;
-	HinvX = llt.solve(xmat);
+	// Solve for the covariates and phenotypes together. Use at least 8 columns, because
+	// MKL uses only one thread for a few columns and Eigen is mostly single-threaded for a vector.
+	VectorXf Hinvy;
+	auto solve_xmat_yvec = [&]() {
+		MatrixXf xy = MatrixXf::Zero(xmat.rows(), std::max<int>(8, xmat.cols()+1));
+		xy.leftCols(xmat.cols()) = xmat;
+		xy.col(xmat.cols()) = yvec;
+		xy = llt.solve(xy);
+		HinvX = xy.leftCols(xmat.cols());
+		Hinvy = xy.col(xmat.cols());
+	};
+	solve_xmat_yvec();
 	XtHinvX.noalias() = xmat.transpose() * HinvX;
 	lltXtHinvX.compute(XtHinvX);
 	std::cout<<"Constructed matrices for projecting out fixed effects."<<std::endl;
-	PYstar.col(0) = llt.solve(yvec);
+	PYstar.col(0) = Hinvy;
 	PYstar.rightCols(n_rand_vec) = llt.solve_upper(Vrand);
 	project_xmat(HinvX,lltXtHinvX,xmat,PYstar);
 	std::vector<MatrixXf> mvGPY(num_traits);
@@ -673,11 +703,11 @@ void run_reml_minque(
 			std::cout<<"Cholesky(H) completed normally."<<std::endl;
 			if(verbose) std::cout<<"The reciprocal condition number of H = "<<llt.rcond()<<std::endl;
 			
-			HinvX = llt.solve(xmat);
+			solve_xmat_yvec();
 			XtHinvX.noalias() = xmat.transpose() * HinvX;
 			lltXtHinvX.compute(XtHinvX);
 			
-			PYstar.col(0) = llt.solve(yvec);
+			PYstar.col(0) = Hinvy;
 			PYstar.rightCols(n_rand_vec) = llt.solve_upper(Vrand);
 			project_xmat(HinvX,lltXtHinvX,xmat,PYstar);
 
@@ -798,9 +828,9 @@ void run_reml_minque(
 		}
 	}
 	ofs.close();
-	grm.resize(0,0);
-	igg.resize(0,0);
-	for(i=0; i<gg.size(); ++i) gg[i].resize(0,0);
+	release_memory(grm);
+	release_memory(igg);
+	for(auto& g : gg) release_memory(g);
 	
 	MatrixXf covar_est = FI.ldlt().solve(MatrixXf::Identity(n_params,n_params)) * (1+1.0f/n_rand_vec);
 	VectorXf mm = wt.head(n_grms);
@@ -977,21 +1007,21 @@ void project_xmat(
 
 // y = a*x^2 + b*x + c
 void optim_quad (
-	const float a,
-	const float b,
-	const float c,
-	const float xlb,
-	const float xub,
-	float &xmin,
-	float &xmax,
-	float &ymin,
-	float &ymax
+	const double a,
+	const double b,
+	const double c,
+	const double xlb,
+	const double xub,
+	double &xmin,
+	double &xmax,
+	double &ymin,
+	double &ymax
  )
 {
-	float x0 = -b/(2*a);
-	float y0 = a*x0*x0 + b*x0 + c;
-	float ylb = a*xlb*xlb + b*xlb + c;
-	float yub = a*xub*xub + b*xub + c;
+	double x0 = -b/(2*a);
+	double y0 = a*x0*x0 + b*x0 + c;
+	double ylb = a*xlb*xlb + b*xlb + c;
+	double yub = a*xub*xub + b*xub + c;
 	
 	if(xlb < x0 && x0 < xub) {
 		if(y0 < ylb) {
@@ -1041,39 +1071,45 @@ float dogleg (
 	float &tau_nr,
 	float &tau_sd )
 {
-	float ret_f;
+	double ret_f;
 // Given diag = diag(FI), 
 // p = diag * p
 // g = inv(diag)*(-grad)
 // B = inv(diag)*FI*inv(diag)
 // minimize p' * g + 0.5 * p' * B *p
 // s.t. ||p|| <= delta
-	VectorXf diag = FI.diagonal();
-	VectorXf g = -grad.cwiseQuotient(diag);
-	MatrixXf B = diag.cwiseInverse().asDiagonal() * FI * diag.cwiseInverse().asDiagonal();
+// Must use double here, because FI can be nearly singular (e.g., for highly correlated traits).
+	MatrixXd F = FI.cast<double>();
+	VectorXd diag = F.diagonal();
+	VectorXd sq = diag.cwiseSqrt();
+	VectorXd gd = grad.cast<double>();
+	VectorXd g = -gd.cwiseQuotient(diag);
+	MatrixXd B = diag.cwiseInverse().asDiagonal() * F * diag.cwiseInverse().asDiagonal();
 	
-	VectorXf pu = -g.dot(g)/g.dot(B*g) * g;
-	VectorXf pb = -B.fullPivLu().solve(g);
-	VectorXf pd = pb - pu;
+	VectorXd pu = -g.dot(g)/g.dot(B*g) * g;
+	// Newton step: inverse(B)*(-g), solved after scaling FI to a unit diagonal
+	MatrixXd C = sq.cwiseInverse().asDiagonal() * F * sq.cwiseInverse().asDiagonal();
+	VectorXd pb = sq.cwiseProduct(C.ldlt().solve(gd.cwiseQuotient(sq)));
+	VectorXd pd = pb - pu;
 	
 // 0<=tau<=1, funcU_tau = tau*pu.dot(g) + 0.5 * tau^2 * pu.dot(B * pu)
-	float tauU_min, tauU_max, funcU_min, funcU_max;
-	optim_quad(0.5 * pu.dot(B * pu), pu.dot(g), 0, 0, std::min(1.0f, delta/pu.norm()), tauU_min, tauU_max, funcU_min, funcU_max);
+	double tauU_min, tauU_max, funcU_min, funcU_max;
+	optim_quad(0.5 * pu.dot(B * pu), pu.dot(g), 0, 0, std::min(1.0, (double)delta/pu.norm()), tauU_min, tauU_max, funcU_min, funcU_max);
 	
 // 0<=tau<=1, p_tau = pu + tau * pd
 // tau^2 * pd.dot(pd) + 2*tau*pd.dot(pu) + pu.dot(pu) - delta^2 <= 0
 // funcB_tau = 0.5 * tau^2 * pd.dot(B * pd) + tau*[pu.dot(B*pd)+pd.dot(g)] + 0.5 * pu.dot(B * pu) + pu.dot(g)
-	float constrain_a = pd.dot(pd);
-	float constrain_b = 2*pd.dot(pu);
-	float constrain_c = pu.dot(pu) - delta*delta;
-	float constrain_delta = std::pow(constrain_b, 2) - 4*constrain_a*constrain_c;
+	double constrain_a = pd.dot(pd);
+	double constrain_b = 2*pd.dot(pu);
+	double constrain_c = pu.dot(pu) - (double)delta*delta;
+	double constrain_delta = std::pow(constrain_b, 2) - 4*constrain_a*constrain_c;
 	
-	float funcB_a = 0.5 * pd.dot(B * pd);
-	float funcB_b = pu.dot(B*pd)+pd.dot(g);
-	float funcB_c = 0.5 * pu.dot(B * pu) + pu.dot(g);
-	float tauB_min, funcB_min, tauB_max, funcB_max;
+	double funcB_a = 0.5 * pd.dot(B * pd);
+	double funcB_b = pu.dot(B*pd)+pd.dot(g);
+	double funcB_c = 0.5 * pu.dot(B * pu) + pu.dot(g);
+	double tauB_min, funcB_min, tauB_max, funcB_max;
 	if(constrain_delta < 0){
-		p = tauU_min * pu.cwiseQuotient(diag);
+		p = (tauU_min * pu.cwiseQuotient(diag)).cast<float>();
 		ret_f = -funcU_min;
 		tau_sd = tauU_min;
 		tau_nr = 0;
@@ -1081,35 +1117,35 @@ float dogleg (
 		tauB_min = -constrain_b/(2*constrain_a);
 		funcB_min = tauB_min*tauB_min*funcB_a + tauB_min*funcB_b + funcB_c;
 		if(funcB_min < funcU_min) {
-			p = (pu + tauB_min*pd).cwiseQuotient(diag);
+			p = ((pu + tauB_min*pd).cwiseQuotient(diag)).cast<float>();
 			ret_f = -funcB_min;
 			tau_sd = 1-tauB_min;
 			tau_nr = tauB_min;
 		} else {
-			p = tauU_min * pu.cwiseQuotient(diag);
+			p = (tauU_min * pu.cwiseQuotient(diag)).cast<float>();
 			ret_f = -funcU_min;
 			tau_sd = tauU_min;
 			tau_nr = 0;
 		}
 	} else {
-		float tauB_lb = (-constrain_b - std::sqrt(constrain_delta))/(2*constrain_a);
-		float tauB_ub = (-constrain_b + std::sqrt(constrain_delta))/(2*constrain_a);
+		double tauB_lb = (-constrain_b - std::sqrt(constrain_delta))/(2*constrain_a);
+		double tauB_ub = (-constrain_b + std::sqrt(constrain_delta))/(2*constrain_a);
 		
 		if(tauB_ub <= 0 || tauB_lb > 1) {
-			p = tauU_min * pu.cwiseQuotient(diag);
+			p = (tauU_min * pu.cwiseQuotient(diag)).cast<float>();
 			ret_f = -funcU_min;
 			tau_sd = tauU_min;
 			tau_nr = 0;
 		} else {
-			optim_quad(funcB_a, funcB_b, funcB_c, std::max(0.0f,tauB_lb), std::min(1.0f, tauB_ub), tauB_min, tauB_max, funcB_min, funcB_max);
+			optim_quad(funcB_a, funcB_b, funcB_c, std::max(0.0,tauB_lb), std::min(1.0, tauB_ub), tauB_min, tauB_max, funcB_min, funcB_max);
 			
 			if(funcB_min < funcU_min) {
-				p = (pu + tauB_min*pd).cwiseQuotient(diag);
+				p = ((pu + tauB_min*pd).cwiseQuotient(diag)).cast<float>();
 				ret_f = -funcB_min;
 				tau_sd = 1-tauB_min;
 				tau_nr = tauB_min;
 			} else {
-				p = tauU_min * pu.cwiseQuotient(diag);
+				p = (tauU_min * pu.cwiseQuotient(diag)).cast<float>();
 				ret_f = -funcU_min;
 				tau_sd = tauU_min;
 				tau_nr = 0;
